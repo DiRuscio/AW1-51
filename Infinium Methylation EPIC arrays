@@ -1,0 +1,392 @@
+library(preprocessCore)
+library(knitr)
+library(limma)
+library(minfi)
+library(IlluminaHumanMethylationEPICanno.ilm10b4.hg19)
+library(IlluminaHumanMethylation450kmanifest)
+library(RColorBrewer)
+library(missMethyl)
+library(minfiData)
+library(Gviz)
+library(DMRcate)
+library(stringr)
+library(maxprobes)
+library(EnhancedVolcano)
+library(tidyverse)
+library(GenomicRanges)
+
+### Import data
+# get the 850k annotation data
+ann850k <- getAnnotation(IlluminaHumanMethylationEPICanno.ilm10b4.hg19)
+head(ann850k)
+
+### A549 cells
+
+# read in the sample sheet for the experiment
+targets <- read.metharray.sheet("/Users/lucreziarin/Documents/R/JR/meth", pattern="sample_names_A549.csv")
+targets
+
+# read in the raw data from the IDAT files
+rgSet <- read.metharray.exp(targets=targets)
+rgSet
+
+# give the samples descriptive names
+targets$ID <- paste(targets$Sample_Group,targets$Sample_timepoint,sep=".")
+sampleNames(rgSet) <- targets$ID
+rgSet
+
+### Quality control
+# calculate the detection p-values
+detP <- detectionP(rgSet)
+head(detP)
+
+
+# examine mean detection p-values across all samples to identify any failed samples
+
+pal <- brewer.pal(8,"Dark2")
+
+pdf(file = "p_val.pdf",   # The directory you want to save the file in
+    width = 8, # The width of the plot in inches
+    height = 6) # The height of the plot in inches
+par(mfrow=c(1,2))
+barplot(colMeans(detP), col=pal[factor(targets$Sample_Group)], las=2, 
+        cex.names=0.8, ylab="Mean detection p-values")
+abline(h=0.05,col="red")
+legend("topleft", legend=levels(factor(targets$Sample_Group)), fill=pal,
+       bg="white")
+
+barplot(colMeans(detP), col=pal[factor(targets$Sample_Group)], las=2, 
+        cex.names=0.8, ylim=c(0,0.002), ylab="Mean detection p-values")
+abline(h=0.05,col="red")
+legend("topleft", legend=levels(factor(targets$Sample_Group)), fill=pal, 
+       bg="white")
+
+dev.off()
+
+## if p values over 0.05
+# remove poor quality samples
+keep <- colMeans(detP) < 0.05
+rgSet <- rgSet[,keep]
+rgSet
+
+# remove poor quality samples from targets data
+targets <- targets[keep,]
+targets[,1:5]
+
+# remove poor quality samples from detection p-value table
+detP <- detP[,keep]
+dim(detP)
+
+###Normalisation
+###
+#Although there is no single normalisation method that is universally considered best, a recent study by Fortin et al. (2014) has suggested that a good rule of thumb within the minfi framework is that the preprocessFunnorm (Fortin et al. 2014) function is most appropriate for datasets with global methylation differences such as cancer/normal or vastly different tissue types, whilst the preprocessQuantile function (Touleimat and Tost 2012) is more suited for datasets where you do not expect global differences between your samples, for example a single tissue
+###
+
+# normalize the data; this results in a GenomicRatioSet object
+mSetSq <- preprocessQuantile(rgSet) 
+
+
+#MDS/PCA plot
+
+pdf(file = "/n/scratch/users/l/lr121/JR_samples/meth/PCA_plot.pdf",   # The directory you want to save the file in
+    width = 6, # The width of the plot in inches
+    height = 6) # The height of the plot in inches
+
+plotMDS(getM(mSetSq), top=1000, gene.selection="common", 
+        col=pal[factor(targets$Sample_timepoint)])
+legend("top", legend=levels(factor(targets$Sample_timepoint)), text.col=pal,
+       bg="white", cex=0.7)
+dev.off()
+
+###Filtering
+
+# ensure  are in the same order in the mSetSq and detP objects
+detP <- detP[match(featureNames(mSetSq),rownames(detP)),] 
+
+# remove any probes that have failed in one or more samples
+keep <- rowSums(detP < 0.01) == ncol(mSetSq) 
+table(keep)
+mSetSqFlt <- mSetSq[keep,]
+mSetSqFlt
+
+
+##
+# remove probes with SNPs at CpG site
+mSetSqFlt_TSS <- dropLociWithSnps(mSetSqFlt_TSS)
+mSetSqFlt
+
+
+# exclude cross reactive probes 
+mSetSqFlt_TSS <- maxprobes::dropXreactiveLoci(mSetSqFlt_TSS)
+mSetSqFlt_TSS
+
+pdf(file = "PCA_filtered.pdf",   # The directory you want to save the file in
+    width = 6, # The width of the plot in inches
+    height = 6) # The height of the plot in inches
+
+plotMDS(getM(mSetSqFlt), top=1000, gene.selection="common", 
+        col=pal[factor(targets$Sample_Group)])
+legend("top", legend=levels(factor(targets$Sample_Group)), text.col=pal,
+       bg="white", cex=0.7)
+
+plotMDS(getM(mSetSqFlt), top=1000, gene.selection="common", 
+        col=pal[factor(targets$Sample_timepoint)])
+legend("top", legend=levels(factor(targets$Sample_timepoint)), text.col=pal,
+       bg="white", cex=0.7)
+dev.off()
+
+
+# calculate M-values for statistical analysis
+mVals <- getM(mSetSqFlt_CGI)
+head(mVals[,1:5])
+
+bVals_all <- getBeta(mSetSqFlt)
+head(bVals[,1:5])
+
+
+##
+#Keep CpG Islands
+keep <- (featureNames(mSetSqFlt) %in% ann850k$Name[ann850k$Relation_to_Island == "Island"])
+table(keep)
+mSetSqFlt_CGI <- mSetSqFlt[keep,]
+
+#Keep gene bodies
+keep <- (featureNames(mSetSqFlt) %in% ann850k$Name[ann850k$UCSC_RefGene_Group == "Body"])
+table(keep)
+mSetSqFlt_body <- mSetSqFlt[keep,]
+
+
+#Keep promoter associated
+keep <- (featureNames(mSetSqFlt) %in% ann850k$Name[ann850k$Regulatory_Feature_Group == "Promoter_Associated"])
+table(keep)
+mSetSqFlt_TSS <- mSetSqFlt[keep,]
+
+
+
+
+
+###Probe-wise differential methylation analysis
+# this is the factor of interest
+treatment <- factor(targets$ID)
+
+# this is the individual effect that we need to account for
+time <- factor(targets$Sample_timepoint) 
+
+# use the above to create a design matrix
+design <- model.matrix(~0+treatment, data=targets)
+colnames(design) <- c(levels(treatment))
+
+# fit the linear model 
+fit <- lmFit(bVals, design)
+
+# create a contrast matrix for specific comparisons
+contMatrix <- makeContrasts( A549_AW.h48-A549_NC.h48,
+                             A549_AW.h72-A549_NC.h72,
+                             levels=design)
+contMatrix
+
+# fit the contrasts
+fit2 <- contrasts.fit(fit, contMatrix)
+fit2 <- eBayes(fit2)
+
+# look at the numbers of DM CpGs at FDR < 0.05
+summary(decideTests(fit2))
+
+# get the table of results for the first contrast (naive - rTreg)
+ann850kSub <- ann850k[match(rownames(mVals),ann850k$Name),
+                      c(1:4,12:19,24:ncol(ann850k))]
+
+DMPs <- topTable(fit2, num=Inf, coef=2, genelist=ann850kSub)
+head(DMPs)
+
+
+EnhancedVolcano(DMPs,
+                lab = rownames(DMPs),
+                title = 'A549 AW1-51 vs NC 48h; Promoter associated',
+                pCutoff = 0.05, 
+                drawConnectors = TRUE,
+                widthConnectors = 0.75,
+                xlab = "mean methyation difference",
+                legendPosition = "right",
+                x = "logFC", 
+                y = "adj.P.Val",
+                xlim = c(-0.5, 0.5),
+                ylim = c(0,2))
+
+
+
+### K562 cells
+
+
+
+# read in the sample sheet for the experiment
+targets_K <- read.metharray.sheet("/Users/lucreziarin/Documents/R/JR/meth", pattern="sample_names_K562.csv")
+targets
+
+# read in the raw data from the IDAT files
+rgSet_K <- read.metharray.exp(targets=targets_K)
+rgSet_K
+
+# give the samples descriptive names
+targets_K$ID <- paste(targets_K$Sample_Group,targets_K$Sample_timepoint,sep=".")
+sampleNames(rgSet_K) <- targets_K$ID
+rgSet_K
+
+### Quality control
+# calculate the detection p-values
+detP_K <- detectionP(rgSet_K)
+head(detP_K)
+
+
+
+
+## if p values over 0.05
+# remove poor quality samples
+keep <- colMeans(detP_K) < 0.05
+rgSet_K <- rgSet_K[,keep]
+rgSet_K
+
+# remove poor quality samples from targets data
+targets_K <- targets_K[keep,]
+targets_K[,1:5]
+
+# remove poor quality samples from detection p-value table
+detP_K <- detP_K[,keep]
+dim(detP_K)
+
+###Normalisation
+###
+#Although there is no single normalisation method that is universally considered best, a recent study by Fortin et al. (2014) has suggested that a good rule of thumb within the minfi framework is that the preprocessFunnorm (Fortin et al. 2014) function is most appropriate for datasets with global methylation differences such as cancer/normal or vastly different tissue types, whilst the preprocessQuantile function (Touleimat and Tost 2012) is more suited for datasets where you do not expect global differences between your samples, for example a single tissue
+###
+
+# normalize the data; this results in a GenomicRatioSet object
+mSetSq_K <- preprocessQuantile(rgSet_K) 
+
+#MDS/PCA plot
+
+pdf(file = "PCA_plot_K562.pdf",   # The directory you want to save the file in
+    width = 6, # The width of the plot in inches
+    height = 6) # The height of the plot in inches
+
+plotMDS(getM(mSetSq), top=1000, gene.selection="common", 
+        col=pal[factor(targets$Sample_timepoint)])
+legend("top", legend=levels(factor(targets$Sample_timepoint)), text.col=pal,
+       bg="white", cex=0.7)
+dev.off()
+
+###Filtering
+
+# ensure probes are in the same order in the mSetSq and detP objects
+detP_K <- detP_K[match(featureNames(mSetSq_K),rownames(detP_K)),] 
+
+# remove any probes that have failed in one or more samples
+keep <- rowSums(detP_K < 0.01) == ncol(mSetSq_K) 
+table(keep)
+mSetSqFlt_K <- mSetSq_K[keep,]
+mSetSqFlt_K
+
+
+# remove probes with SNPs at CpG site
+mSetSqFlt_K <- dropLociWithSnps(mSetSqFlt_K)
+mSetSqFlt_K
+
+
+# exclude cross reactive probes 
+mSetSqFlt_K <- maxprobes::dropXreactiveLoci(mSetSqFlt_K)
+mSetSqFlt_K
+
+pdf(file = "PCA_filtered_K562.pdf",   # The directory you want to save the file in
+    width = 6, # The width of the plot in inches
+    height = 6) # The height of the plot in inches
+
+plotMDS(getM(mSetSqFlt), top=1000, gene.selection="common", 
+        col=pal[factor(targets$Sample_Group)])
+legend("top", legend=levels(factor(targets$Sample_Group)), text.col=pal,
+       bg="white", cex=0.7)
+
+plotMDS(getM(mSetSqFlt), top=1000, gene.selection="common", 
+        col=pal[factor(targets$Sample_timepoint)])
+legend("top", legend=levels(factor(targets$Sample_timepoint)), text.col=pal,
+       bg="white", cex=0.7)
+dev.off()
+
+
+
+# calculate M-values for statistical analysis
+mVals_K <- getM(mSetSqFlt_K)
+head(mVals[,1:5])
+
+bVals_K <- getBeta(mSetSqFlt_K)
+head(bVals[,1:5])
+
+
+#Keep CpG Islands
+keep <- (featureNames(mSetSqFlt) %in% ann850k$Name[ann850k$Relation_to_Island == "Island"])
+table(keep)
+mSetSqFlt_CGI <- mSetSqFlt[keep,]
+
+#Keep gene bodies
+keep <- (featureNames(mSetSqFlt) %in% ann850k$Name[ann850k$UCSC_RefGene_Group == "Body"])
+table(keep)
+mSetSqFlt_body <- mSetSqFlt[keep,]
+
+#Keep promoter associated
+keep <- (featureNames(mSetSqFlt) %in% ann850k$Name[ann850k$Regulatory_Feature_Group == "Promoter_Associated"])
+table(keep)
+mSetSqFlt_TSS <- mSetSqFlt[keep,]
+
+
+###Probe-wise differential methylation analysis
+# this is the factor of interest
+treatment <- factor(targets$ID)
+
+# this is the individual effect that we need to account for
+time <- factor(targets$Sample_timepoint) 
+
+# use the above to create a design matrix
+design <- model.matrix(~0+treatment, data=targets)
+colnames(design) <- c(levels(treatment))
+
+# fit the linear model 
+fit <- lmFit(bVals, design)
+
+# create a contrast matrix for specific comparisons
+contMatrix <- makeContrasts( K562_AW.h48-K562_NC.h48,
+                             K562_AW.h72-K562_NC.h72,
+                             levels=design)
+contMatrix
+
+# fit the contrasts
+fit2 <- contrasts.fit(fit, contMatrix)
+fit2 <- eBayes(fit2)
+
+# look at the numbers of DM CpGs at FDR < 0.05
+summary(decideTests(fit2))
+
+# get the table of results for the first contrast (naive - rTreg)
+ann850kSub <- ann850k[match(rownames(mVals),ann850k$Name),
+                      c(1:4,12:19,24:ncol(ann850k))]
+
+DMPs <- topTable(fit2, num=1, coef=2, genelist=ann850kSub)
+head(DMPs)
+
+write.table(fit2, file="DMPs.csv", sep=",", row.names=FALSE)
+fit3 <- as.data.frame(fit2)
+
+rownames(fit3) = rownames(bVals)
+
+
+
+EnhancedVolcano(fit3,
+                lab = rownames(fit3),
+                selectLab = c('09'),
+                title = 'K562 AW1-51 vs NC 48h; Promoter associated',
+                pCutoff = 10^-6, 
+                drawConnectors = TRUE,
+                widthConnectors = 0.75,
+                xlab = "mean methyation difference",
+                legendPosition = "right",
+                x = "coefficients.K562_AW.h48...K562_NC.h48", 
+                y = "p.value.K562_AW.h48...K562_NC.h48",
+                xlim = c(-0.5, 0.5))
+
