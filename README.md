@@ -3,9 +3,9 @@
 Code accompanying Patiño-Mercau, D'Onghia, Gaggi *et al.*, *Small activating RNA AW1-51
 (CEBPA-51) elicits targeted DNA demethylation to promote gene activation*.
 
-This repository contains the scripts that regenerate every computational figure panel and
-supplementary table of the paper, starting from the data deposited in GEO. It contains nothing
-else.
+This repository contains the scripts that reproduce the Infinium MethylationEPIC array and RNA
+sequencing analyses of the paper, and the supplementary tables that come out of them, starting
+from the data deposited in GEO.
 
 ---
 
